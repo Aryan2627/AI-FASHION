@@ -1,4 +1,4 @@
-from fastapi import FastAPI, UploadFile, HTTPException
+from fastapi import FastAPI, UploadFile, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastai.vision.all import *
@@ -20,20 +20,26 @@ app.add_middleware(
 )
 
 # ---------------- STATIC FILES ---------------- #
-app.mount("/static", StaticFiles(directory="data/raw"), name="static")
+STATIC_DIR = "data/raw"
+if not os.path.exists(STATIC_DIR):
+    os.makedirs(STATIC_DIR)
+
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 # ---------------- GLOBAL VARIABLES ---------------- #
 learn = None
 embeddings = None
 paths_df = None
 
-IMAGE_PATH = "data/raw"
+MODEL_PATH = "models/fashion_model.pkl"
+EMBED_PATH = "embeddings/embeddings.npy"
+CSV_PATH = "embeddings/image_paths.csv"
 
 
 # ---------------- HOME ROUTE ---------------- #
 @app.get("/")
 def home():
-    return {"message": "🔥 AI Fashion API Running"}
+    return {"message": "🔥 AI Fashion API Running 🚀"}
 
 
 # ---------------- LOAD RESOURCES ---------------- #
@@ -43,9 +49,12 @@ def load_resources():
     if learn is None:
         print("🚀 Loading model + embeddings...")
 
-        learn = load_learner("models/fashion_model.pkl")
-        embeddings = np.load("embeddings/embeddings.npy")
-        paths_df = pd.read_csv("embeddings/image_paths.csv")
+        if not os.path.exists(MODEL_PATH):
+            raise Exception("Model file not found")
+
+        learn = load_learner(MODEL_PATH)
+        embeddings = np.load(EMBED_PATH)
+        paths_df = pd.read_csv(CSV_PATH)
 
         print("✅ Resources loaded successfully!")
 
@@ -60,33 +69,35 @@ def get_embedding(img_path):
 
 # ---------------- RECOMMEND API ---------------- #
 @app.post("/recommend")
-async def recommend(file: UploadFile):
+async def recommend(request: Request, file: UploadFile):
     try:
         load_resources()
 
-        # save uploaded file
+        # Save uploaded file
         temp_path = f"temp_{file.filename}"
-
         with open(temp_path, "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
 
-        # generate embedding
+        # Generate embedding
         query_emb = get_embedding(temp_path).reshape(1, -1)
 
-        # similarity search
+        # Similarity search
         sims = cosine_similarity(query_emb, embeddings)[0]
         indices = sims.argsort()[-5:][::-1]
 
-        # return image URLs
+        # Base URL (IMPORTANT for deployment)
+        base_url = str(request.base_url).rstrip("/")
+
+        # Generate result URLs
         results = [
-            f"http://127.0.0.1:8000/static/{paths_df.iloc[i]['image_path']}"
+            f"{base_url}/static/{paths_df.iloc[i]['image_path']}"
             for i in indices
         ]
 
-        # cleanup
+        # Cleanup
         os.remove(temp_path)
 
         return {"recommendations": results}
 
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        return {"error": str(e)}
